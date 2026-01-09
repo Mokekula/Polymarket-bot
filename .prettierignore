@@ -1,0 +1,9 @@
+dist
+build
+node_modules
+.cache
+.env.*
+**/logs/
+.tsbuildinfo
+frontend/.next
+backend/prisma/migrations/*_shadow
