@@ -6,9 +6,9 @@ import { sleep } from './helpers';
 
 async function main() {
   logger.info('INFO');
+  logger.success('SUCCESS');
   logger.error('ERROR');
   logger.warn('WARNING');
-  logger.fatal('FATAL');
   logger.debug('DEBUG');
 
   // 1. Инициализация блокчейн клиента

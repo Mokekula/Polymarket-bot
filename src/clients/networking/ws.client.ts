@@ -89,7 +89,7 @@ export class WebSocketClientService extends EventEmitter {
           this.isConnected = true;
           this.reconnectAttempts = 0;
           this.manualDisconnect = false;
-          logger.info('WebSocket connected');
+          logger.success('WebSocket connected');
           this.isAlive = true;
           this._currentSessionId = `sess_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
           this.startHeartbeat();
@@ -127,7 +127,7 @@ export class WebSocketClientService extends EventEmitter {
       this.ws.close();
       this.ws = null;
     }
-    logger.info('Disconnected');
+    logger.success('Webscoket disconnected');
   }
 
   /**

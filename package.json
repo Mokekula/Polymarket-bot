@@ -4,9 +4,9 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "dev": "tsx watch --clear-screen=false src/index.ts",
+    "dev": "tsx watch --clear-screen=false src/main.ts",
     "build": "tsc -p tsconfig.json",
-    "start": "node dist/index.js",
+    "start": "node dist/main.js",
     "prod": "npm run build && npm run start",
     "clean": "rm -rf node_modules",
     "lint": "eslint 'src/**/*.{ts,tsx,js,jsx}'",

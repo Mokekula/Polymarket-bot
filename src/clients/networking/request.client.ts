@@ -56,8 +56,7 @@ export class RequestClient {
 
       if (statusCode >= 400) {
         const errorText = await body.text();
-        logger.error(`[${method}] ${finalUrl} failed: ${statusCode} | ${errorText}`);
-        throw new Error(`Request failed with status ${statusCode}`);
+        throw new Error(`Request failed with status ${statusCode} | ${errorText}`);
       }
 
       return (await body.json()) as T;
