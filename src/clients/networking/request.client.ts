@@ -1,13 +1,11 @@
-import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { Dispatcher, request } from 'undici';
+import { RequestConfig } from './types';
+import { CONFIG } from '../../config';
+import { logger } from '../../logger';
+import { UndiciHeaders } from 'undici/types/dispatcher';
+import { ProxyService } from './proxy.service';
 
-import { RequestConfig } from '@/libs/networking';
-import { getRandomUserAgent } from '@/libs/networking';
-
-@Injectable()
 export class RequestClient {
-  private readonly logger = new Logger(RequestClient.name);
-
   public async get<T>(url: string, config: RequestConfig = {}): Promise<T> {
     return this.makeRequest<T>('GET', url, config);
   }
@@ -30,12 +28,12 @@ export class RequestClient {
     return this.makeRequest<T>('DELETE', url, config);
   }
 
-  public generateBrowserHeaders(additionalHeaders: Record<string, string> = {}): Record<string, string> {
+  public generateBrowserHeaders(additionalHeaders: UndiciHeaders = {}): UndiciHeaders {
     return {
       accept: '*/*',
       'accept-language': 'en-US;q=0.8,en;q=0.7',
       'content-type': 'application/json',
-      'User-Agent': getRandomUserAgent(),
+      'User-Agent': CONFIG.NETWORK.UA,
       pragma: 'no-cache',
       priority: 'u=0, i',
 
@@ -44,42 +42,28 @@ export class RequestClient {
   }
 
   private async makeRequest<T>(method: Dispatcher.HttpMethod, url: string, config: RequestConfig): Promise<T> {
+    const { urlParams, headers, ...options } = config;
+    const finalUrl = this.buildUrl(url, urlParams);
+
     try {
-      const { urlParams, headers, hideWarnLogStatuses = [], ...undiciOptions } = config;
-
-      const finalUrl = this.buildUrl(url, urlParams);
-
       const { body, statusCode } = await request(finalUrl, {
         method,
-        headers,
-        signal: AbortSignal.timeout(60_000),
-        ...undiciOptions,
+        dispatcher: CONFIG.NETWORK.USE_PROXY ? ProxyService.createProxyDispatcher() : undefined,
+        signal: AbortSignal.timeout(30_000),
+        headers: this.generateBrowserHeaders(headers),
+        ...options,
       });
 
-      // * Error handling
       if (statusCode >= 400) {
-        const errorText = await body.text().catch(() => 'Unknown Error');
-
-        if (!hideWarnLogStatuses.includes(statusCode)) {
-          this.logger.warn(`[${method}] ${finalUrl} failed: ${statusCode} | ${errorText}`);
-        }
-
-        throw new HttpException(
-          {
-            message: `External API request failed`,
-            statusCode,
-            error: errorText,
-          },
-          statusCode
-        );
+        const errorText = await body.text();
+        logger.error(`[${method}] ${finalUrl} failed: ${statusCode} | ${errorText}`);
+        throw new Error(`Request failed with status ${statusCode}`);
       }
 
       return (await body.json()) as T;
     } catch (error) {
-      if (error instanceof HttpException) throw error;
-
-      this.logger.error(`Network Error [${method}] ${url}`, error);
-      throw new HttpException('Service Unavailable', HttpStatus.SERVICE_UNAVAILABLE);
+      logger.error(`Network Error [${method}] ${finalUrl}: ${(error as Error).message}`);
+      throw error;
     }
   }
 

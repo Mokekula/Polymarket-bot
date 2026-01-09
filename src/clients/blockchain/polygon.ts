@@ -1,14 +1,16 @@
 import { polygon } from 'viem/chains';
 
-import { Networks } from '../types';
-import { ClientConstruct, DefaultClient } from './default-client';
+import { DefaultClient } from './default-client';
+import { Networks } from './types';
+import { CONFIG } from '../../config';
 
 export class PolygonClient extends DefaultClient {
-  constructor(params: ClientConstruct) {
+  constructor() {
     super({
-      ...params,
       chainData: polygon,
       network: Networks.POLYGON,
+      rpc: CONFIG.RPC.POLYGON,
+      explorer: CONFIG.EXPLORER.POLYGON,
     });
   }
 }

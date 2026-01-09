@@ -1,11 +1,10 @@
-import * as EventEmitter from 'events';
-
-import { Injectable, Logger } from '@nestjs/common';
+import EventEmitter from 'events';
 import { WebSocket } from 'ws';
+import { MessageHandler, WebSocketConfig, WebSocketMessage, WebSocketOptions } from './types';
+import { logger } from '../../logger';
+import { ProxyService } from './proxy.service';
+import { CONFIG } from '../../config';
 
-import { MessageHandler, RequestOptions, WebSocketConfig, WebSocketMessage } from '@/libs/networking';
-
-@Injectable()
 export class WebSocketClient {
   createClient(config: WebSocketConfig): WebSocketClientService {
     return new WebSocketClientService(config);
@@ -14,9 +13,8 @@ export class WebSocketClient {
 
 export class WebSocketClientService extends EventEmitter {
   private ws: WebSocket | null = null;
-  private readonly logger: Logger;
-  private readonly config: Required<Omit<WebSocketConfig, 'proxyAgent' | 'headers' | 'protocols'>> &
-    Pick<WebSocketConfig, 'proxyAgent' | 'headers' | 'protocols'>;
+  private readonly config: Required<Omit<WebSocketConfig, 'headers' | 'protocols'>> &
+    Pick<WebSocketConfig, 'headers' | 'protocols'>;
 
   private _currentSessionId: string = '';
   private isConnected = false;
@@ -43,8 +41,6 @@ export class WebSocketClientService extends EventEmitter {
   constructor(config: WebSocketConfig) {
     super();
 
-    this.logger = new Logger(`${WebSocketClient.name}:${config.name}`);
-
     this.config = {
       name: config.name,
       url: config.url,
@@ -54,7 +50,6 @@ export class WebSocketClientService extends EventEmitter {
       maxReconnectAttempts: config.maxReconnectAttempts ?? 10,
       requestTimeout: config.requestTimeout || 30000,
       binaryMode: config.binaryMode || false,
-      proxyAgent: config.proxyAgent,
     };
   }
 
@@ -72,13 +67,10 @@ export class WebSocketClientService extends EventEmitter {
       try {
         const options: WebSocket.ClientOptions = {
           headers: this.config.headers,
+          agent: CONFIG.NETWORK.USE_PROXY ? ProxyService.createHttpProxyAgent() : undefined,
         };
 
-        if (this.config.proxyAgent) {
-          options.agent = this.config.proxyAgent;
-        }
-
-        this.logger.log(`Connecting to ${this.config.url}...`);
+        logger.info(`Connecting to ${this.config.url}...`);
         this.ws = new WebSocket(this.config.url, this.config.protocols, options);
 
         // * Timeout for connection itself (not to be confused with requests)
@@ -97,7 +89,7 @@ export class WebSocketClientService extends EventEmitter {
           this.isConnected = true;
           this.reconnectAttempts = 0;
           this.manualDisconnect = false;
-          this.logger.log('WebSocket connected');
+          logger.info('WebSocket connected');
           this.isAlive = true;
           this._currentSessionId = `sess_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
           this.startHeartbeat();
@@ -108,7 +100,7 @@ export class WebSocketClientService extends EventEmitter {
 
         const onError = (err: Error) => {
           clearTimeout(connectionTimeout);
-          this.logger.error(`Connection error: ${err.message}`);
+          logger.error(`Connection error: ${err.message}`);
           reject(err);
         };
 
@@ -135,7 +127,7 @@ export class WebSocketClientService extends EventEmitter {
       this.ws.close();
       this.ws = null;
     }
-    this.logger.log('Disconnected');
+    logger.info('Disconnected');
   }
 
   /**
@@ -145,7 +137,7 @@ export class WebSocketClientService extends EventEmitter {
     message: WebSocketMessage,
     // * Optional filter: how to determine if the response is for this specific request?
     responseFilter?: (msg: WebSocketMessage) => boolean,
-    options: RequestOptions = {}
+    options: WebSocketOptions = {}
   ): Promise<T> {
     if (!this.isConnected || !this.ws) throw new Error('WebSocket not connected');
 
@@ -205,7 +197,7 @@ export class WebSocketClientService extends EventEmitter {
    */
   public send(message: WebSocketMessage | string): void {
     if (!this.isConnected || !this.ws) {
-      this.logger.warn('Attempted to send message while disconnected');
+      logger.warn('Attempted to send message while disconnected');
       return;
     }
     const str = typeof message === 'string' ? message : this.serializeMessage(message);
@@ -252,7 +244,7 @@ export class WebSocketClientService extends EventEmitter {
   }
 
   public checkIsConnected() {
-    return this.ws.readyState === WebSocket.OPEN;
+    return this.ws?.readyState === WebSocket.OPEN;
   }
 
   // * --- Internal implementation (Private) ---
@@ -267,14 +259,14 @@ export class WebSocketClientService extends EventEmitter {
 
     this.ws.on('pong', () => {
       this.isAlive = true;
-      // this.logger.warn('WS Heartbeat done!');
+      // logger.warn('WS Heartbeat done!');
     });
 
     this.ws.on('close', (code, reason) => {
       this.stopHeartbeat();
       this.isConnected = false;
       this._currentSessionId = '';
-      this.logger.warn(`Connection closed: ${code} ${reason.toString()}`);
+      logger.warn(`Connection closed: ${code} ${reason.toString()}`);
 
       // * Reset pending requests
       this.clearPendingRequests('Connection closed');
@@ -287,7 +279,7 @@ export class WebSocketClientService extends EventEmitter {
     });
 
     this.ws.on('error', (err) => {
-      this.logger.error(`WS Error: ${err.message}`);
+      logger.error(`WS Error: ${err.message}`);
       // * Usually 'close' fires after 'error', so reconnect happens there
     });
   }
@@ -328,8 +320,8 @@ export class WebSocketClientService extends EventEmitter {
           handler(message, stringData);
         }
       });
-    } catch (error) {
-      this.logger.error('Failed to handle message', error);
+    } catch (_e) {
+      logger.error('Failed to handle message');
     }
   }
 
@@ -392,12 +384,12 @@ export class WebSocketClientService extends EventEmitter {
 
   private scheduleReconnect(): void {
     if (this.config.maxReconnectAttempts && this.reconnectAttempts >= this.config.maxReconnectAttempts) {
-      this.logger.error(`Max reconnect attempts (${this.config.maxReconnectAttempts}) reached. Giving up.`);
+      logger.error(`Max reconnect attempts (${this.config.maxReconnectAttempts}) reached. Giving up.`);
       return;
     }
 
     this.reconnectAttempts++;
-    this.logger.warn(`Reconnecting in ${this.config.reconnectDelay}ms (Attempt ${this.reconnectAttempts})...`);
+    logger.warn(`Reconnecting in ${this.config.reconnectDelay}ms (Attempt ${this.reconnectAttempts})...`);
 
     setTimeout(() => {
       this.connect().catch(() => {}); // * catch needed to prevent unhandled promise rejection
@@ -411,7 +403,7 @@ export class WebSocketClientService extends EventEmitter {
       if (this.ws?.readyState !== WebSocket.OPEN) return;
 
       if (this.isAlive === false) {
-        this.logger.warn('WS Heartbeat failed (no activity for 60s). Terminating...');
+        logger.warn('WS Heartbeat failed (no activity for 60s). Terminating...');
         this.ws.terminate();
         return;
       }

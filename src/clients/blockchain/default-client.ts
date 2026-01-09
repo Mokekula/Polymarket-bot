@@ -3,146 +3,54 @@ import {
   ContractFunctionExecutionError,
   createPublicClient,
   createWalletClient,
-  fallback,
-  FallbackTransport,
   formatEther,
   getAddress,
   Hex,
   http,
   HttpTransport,
   InvalidParamsRpcError,
-  maxUint256,
   PublicClient,
   TransactionReceipt,
 } from 'viem';
 import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
-
-import settings from '../_inputs/settings/settings';
+import { DefaultClientConstruct, Networks, WalletClient } from './types';
+import { CONFIG } from '../../config';
 import {
-  convertPrivateKey,
-  decimalToInt,
-  decryptKey,
-  ETH_DECIMAL,
-  getAllRpcs,
-  getExplorerLinkByNetwork,
-  getGasOptions,
-  getRandomBigInt,
-  getRandomProxySync,
-  getRpc,
-  getTokenContract,
-  PORT_TO_USE,
-  sleep,
-  sleepByRange,
-} from '../helpers';
-import { LoggerType } from '../logger';
-import {
-  Balance,
-  BalanceWithSymbol,
-  JsonProxyObject,
-  Networks,
-  NumberRange,
-  RouteSettings,
-  SupportedNetworks,
-  TokenContract,
-  Tokens,
-  WalletData,
-} from '../types';
-import { defaultTokenAbi } from './abi';
-import { WalletClient } from './common';
-
-const WAIT_TX_ERROR_MESSAGE = 'Transaction sent to the blockchain, but received an error with status';
-const WAIT_TX_TIMEOUT = 'Timed out while waiting for transaction';
-const WAIT_TX_TIMEOUTED = 'The request timed out';
-const WAIT_TX_BLOCK_ERROR = 'The Transaction may not be processed on a block yet';
-
-const TRANSPORT_RETRY_CONFIG = {
-  retryCount: 3,
-  retryDelay: 100,
-};
-const WAIT_TX_CONFIG = {
-  pollingInterval: 30000,
-  timeout: 120000,
-  // retryDelay: 1000,
-  // retryCount: 10,
-};
-
-export interface ClientConstruct {
-  wallet: WalletData;
-  logger: LoggerType;
-  routeSettings: RouteSettings;
-  proxies: JsonProxyObject[];
-  proxy?: string;
-}
-
-interface DefaultClientConstruct extends ClientConstruct {
-  chainData: Chain;
-  network: Networks;
-}
+  NO_BALANCE_DATA,
+  TRANSPORT_CONFIG,
+  TX_HASH_NOT_FOUND,
+  WAIT_TX_BLOCK_ERROR,
+  WAIT_TX_CONFIG,
+  WAIT_TX_ERROR_MESSAGE,
+  WAIT_TX_TIMEOUT,
+  WAIT_TX_TIMEOUTED,
+} from './constants';
+import { TOKEN_ABI } from '../../constants';
+import { decimalToInt, sleep } from '../../helpers';
 
 export class DefaultClient {
   public walletAddress: Hex;
   public publicClient: PublicClient;
   public walletClient: WalletClient;
+
   public chainData: Chain;
   public network: Networks;
-  public wallet: WalletData;
-  public explorerLink: string;
-  public currentRpc: string;
+  public explorer: string;
 
-  private rpcs: string[];
-  private proxyToUse?: JsonProxyObject;
-  private routeSettings: RouteSettings;
-  private readonly logger: LoggerType;
+  private readonly rpc: string;
   private readonly mnemonic?: string;
   private readonly privateKey: Hex;
-  private readonly proxies: JsonProxyObject[];
 
-  constructor({ wallet, logger, proxies, proxy, chainData, network, routeSettings }: DefaultClientConstruct) {
-    this.routeSettings = routeSettings;
-    this.logger = logger;
+  constructor({ chainData, network, rpc, explorer }: DefaultClientConstruct) {
     this.chainData = chainData;
-    this.wallet = wallet;
-    this.proxies = proxies;
-    this.setProxy(proxy);
-    this.privateKey = wallet.privKey ? this.transformPrivateKey(wallet.privKey, wallet.index || 0) : '0x';
-    this.mnemonic = wallet.mnemonic ? this.transformMnemonic(wallet.mnemonic, wallet.index || 0) : '';
+    this.privateKey = CONFIG.WALLET.PRIVATE_KEY ? CONFIG.WALLET.PRIVATE_KEY : '0x';
+    this.mnemonic = CONFIG.WALLET.MNEMONIC || '';
     this.network = network;
-    this.explorerLink = getExplorerLinkByNetwork(network);
-    this.rpcs = getAllRpcs(network);
-    this.currentRpc = getRpcUrl(network, this.proxyToUse?.proxy, this.proxyToUse?.updateProxyLink);
-    this.walletClient = this.getWalletClient();
+    this.rpc = rpc;
+    this.explorer = explorer;
     this.publicClient = this.getPublicClient();
+    this.walletClient = this.getWalletClient();
     this.walletAddress = this.walletClient?.account?.address || '0x';
-  }
-
-  public setProxy(proxyProp?: string) {
-    if (settings.useProxy && settings.useRPCProxy) {
-      const proxyUrl = this.wallet.proxy;
-      const updateProxyLink = this.wallet.updateProxyLink;
-      let proxy =
-        proxyProp || proxyUrl
-          ? {
-              proxy: proxyProp || proxyUrl || '',
-              updateProxyLink,
-            }
-          : undefined;
-
-      if (!proxy) {
-        const randomProxy = getRandomProxySync(this.proxies, this.logger);
-        proxy = randomProxy
-          ? {
-              proxy: randomProxy.url,
-              updateProxyLink: randomProxy.updateProxyLink,
-            }
-          : undefined;
-      }
-
-      if (proxy) {
-        this.proxyToUse = proxy;
-      }
-    }
-
-    return;
   }
 
   public getTransport(rpc: string, index = 0): HttpTransport {
@@ -155,29 +63,11 @@ export class DefaultClient {
       //   // signal: AbortSignal.timeout(BASE_TIMEOUT),
       // } as any,
       key: `${this.chainData.name}-${index}`,
-      timeout: 180_000,
-      ...TRANSPORT_RETRY_CONFIG,
+      ...TRANSPORT_CONFIG,
     });
   }
 
-  public getFallbackTransport(): FallbackTransport {
-    const currentRpcs =
-      this.rpcs?.sort((prev, cur) => {
-        if (prev === this.currentRpc) {
-          return -1;
-        }
-        if (cur === this.currentRpc) {
-          return 1;
-        }
-
-        return 0;
-      }) || [];
-    const transports = currentRpcs.map((rpc, index) => this.getTransport(rpc, index));
-
-    return fallback(transports, TRANSPORT_RETRY_CONFIG);
-  }
-
-  async getNativeBalance(walletAddress?: Hex): Promise<Balance> {
+  async getNativeBalance(walletAddress?: Hex) {
     const currentWalletAddress = walletAddress || this.walletAddress;
     const weiBalance = await this.publicClient.getBalance({ address: currentWalletAddress });
     const intBalance = Number(formatEther(weiBalance));
@@ -186,27 +76,18 @@ export class DefaultClient {
     return { wei: weiBalance, int: intBalance, decimals };
   }
 
-  async getBalanceByToken(tokenName: Tokens) {
-    const contractInfo = getTokenContract({ network: this.network as SupportedNetworks, tokenName });
-
-    if (!contractInfo) {
-      throw new Error(`Unable to get contract data for ${tokenName} token`);
-    }
-    return this.getBalanceByContract(contractInfo);
-  }
-
-  async getDecimalsByContract(contractInfo: TokenContract, attempt = 3): Promise<number> {
+  async getDecimalsByContract(contract: Hex, attempt = 3): Promise<number> {
     try {
       return (await this.publicClient.readContract({
-        address: getAddress(contractInfo.address),
-        abi: contractInfo.abi,
+        address: getAddress(contract),
+        abi: TOKEN_ABI,
         functionName: 'decimals',
       })) as number;
     } catch (e) {
       if (e instanceof ContractFunctionExecutionError) {
         if (attempt > 0) {
           await sleep(0.3);
-          return this.getDecimalsByContract(contractInfo, attempt - 1);
+          return this.getDecimalsByContract(contract, attempt - 1);
         }
 
         throw new Error(
@@ -217,29 +98,24 @@ export class DefaultClient {
     }
   }
 
-  async getJustBalanceByContract(
-    contractInfo: TokenContract,
-    nftId?: number,
-    walletAddress?: Hex,
-    attempt = 3
-  ): Promise<bigint> {
+  async getJustBalanceByContract(contract: Hex, nftId?: number, walletAddress?: Hex, attempt = 3): Promise<bigint> {
     try {
       const currentWalletAddress = walletAddress || this.walletAddress;
       return (await this.publicClient.readContract({
-        address: getAddress(contractInfo.address),
-        abi: contractInfo.abi,
+        address: getAddress(contract),
+        abi: TOKEN_ABI,
         functionName: 'balanceOf',
         args: typeof nftId === 'number' ? [currentWalletAddress, BigInt(nftId)] : [currentWalletAddress],
       })) as bigint;
     } catch (e) {
       if (e instanceof ContractFunctionExecutionError) {
-        if (e.shortMessage.includes('The contract function "balanceOf" returned no data ("0x")')) {
-          throw new Error(`Contract ${contractInfo.address} doesnt have balanceOf in ${this.network}`);
+        if (e.shortMessage.includes(NO_BALANCE_DATA)) {
+          throw new Error(`Contract ${contract} doesnt have balanceOf in ${this.network}`);
         }
 
         if (attempt > 0) {
           await sleep(0.3);
-          return this.getJustBalanceByContract(contractInfo, nftId, walletAddress, attempt - 1);
+          return this.getJustBalanceByContract(contract, nftId, walletAddress, attempt - 1);
         }
 
         throw new Error(
@@ -250,207 +126,44 @@ export class DefaultClient {
     }
   }
 
-  async getBalanceByContract(contractInfo: TokenContract, walletAddress?: Hex): Promise<Balance> {
-    const weiBalance = await this.getJustBalanceByContract(contractInfo, undefined, walletAddress);
+  async getBalanceByContract(contract: Hex, walletAddress?: Hex) {
+    const weiBalance = await this.getJustBalanceByContract(contract, undefined, walletAddress);
 
-    const decimals = await this.getDecimalsByContract(contractInfo);
-    const intBalance = decimalToInt({ amount: weiBalance, decimals });
+    const decimals = await this.getDecimalsByContract(contract);
+    const intBalance = decimalToInt(weiBalance, decimals);
 
     return { wei: weiBalance, int: intBalance, decimals };
   }
 
-  async getNativeOrContractBalance(
-    isNativeContract: boolean,
-    contractInfo?: TokenContract,
-    walletAddress?: Hex
-  ): Promise<Balance> {
+  async getNativeOrContractBalance(isNativeContract: boolean, contract?: Hex, walletAddress?: Hex) {
     return isNativeContract
       ? await this.getNativeBalance(walletAddress)
-      : await this.getBalanceByContract(contractInfo!, walletAddress);
+      : await this.getBalanceByContract(contract!, walletAddress);
   }
 
-  async getNativeOrContractSymbol(isNativeContract: boolean, contractInfo?: TokenContract): Promise<Tokens> {
-    return isNativeContract
-      ? (this.chainData.nativeCurrency.symbol as Tokens)
-      : await this.getSymbolByContract(contractInfo!);
+  async getNativeOrContractSymbol(isNativeContract: boolean, contract?: Hex): Promise<string> {
+    return isNativeContract ? this.chainData.nativeCurrency.symbol : await this.getSymbolByContract(contract!);
   }
 
-  async getSymbolByContract(contractInfo: TokenContract): Promise<Tokens> {
-    return (await this.publicClient.readContract({
-      address: getAddress(contractInfo.address),
-      abi: contractInfo.abi,
+  async getSymbolByContract(contract: Hex): Promise<string> {
+    return await this.publicClient.readContract({
+      address: getAddress(contract),
+      abi: TOKEN_ABI,
       functionName: 'symbol',
-    })) as Tokens;
-  }
-
-  async getMultipleBalancesByContracts(contractInfos: TokenContract[], attempt = 3): Promise<BalanceWithSymbol[]> {
-    if (!contractInfos.length) return [];
-
-    try {
-      const multicallRequests: any[] = [];
-      const callTags: { token: TokenContract; type: 'symbol' | 'decimals' | 'balanceOf' }[] = [];
-
-      for (const token of contractInfos) {
-        if (!token.name) {
-          multicallRequests.push({
-            address: getAddress(token.address),
-            abi: defaultTokenAbi,
-            functionName: 'symbol',
-          });
-          callTags.push({ token, type: 'symbol' });
-        }
-
-        if (token.decimals === undefined) {
-          multicallRequests.push({
-            address: getAddress(token.address),
-            abi: defaultTokenAbi,
-            functionName: 'decimals',
-          });
-          callTags.push({ token, type: 'decimals' });
-        }
-
-        multicallRequests.push({
-          address: getAddress(token.address),
-          abi: defaultTokenAbi,
-          functionName: 'balanceOf',
-          args: [this.walletAddress],
-        });
-        callTags.push({ token, type: 'balanceOf' });
-      }
-
-      const results = await this.publicClient.multicall({
-        contracts: multicallRequests,
-        // allowFailure: true,
-        batchSize: 0,
-      });
-
-      const balancesMap = new Map<string, Partial<BalanceWithSymbol>>();
-
-      for (let i = 0; i < results.length; i++) {
-        const res = results[i];
-        const tag = callTags[i];
-
-        if (res && tag) {
-          const key = tag.token.address;
-
-          if (!balancesMap.has(key)) {
-            balancesMap.set(key, {});
-          }
-
-          if (res.status === 'success') {
-            const entry = balancesMap.get(key)!;
-
-            if (tag.type === 'symbol') {
-              entry.symbol = res.result as Tokens;
-            } else if (tag.type === 'decimals') {
-              entry.decimals = res.result as number;
-            } else if (tag.type === 'balanceOf') {
-              entry.wei = res.result as bigint;
-            }
-          }
-        }
-      }
-
-      const balances: BalanceWithSymbol[] = [];
-
-      for (const token of contractInfos) {
-        const key = token.address;
-        const result = balancesMap.get(key) || {};
-
-        const decimals = (token.decimals ? result.decimals : result.decimals) ?? ETH_DECIMAL;
-        const symbol = (token.name ? token.name : result.symbol) as Tokens;
-        const wei = result.wei || 0n;
-        const int = decimalToInt({ amount: wei, decimals });
-
-        balances.push({ decimals, symbol, wei, int });
-      }
-
-      return balances;
-    } catch (e) {
-      if (e instanceof ContractFunctionExecutionError) {
-        if (e.shortMessage.includes('The contract function "balanceOf" returned no data ("0x")')) {
-          throw new Error(`Some of provided addresses doesnt have balanceOf in ${this.network}`);
-        }
-
-        if (attempt > 0) {
-          await sleep(0.3);
-          return this.getMultipleBalancesByContracts(contractInfos, attempt - 1);
-        }
-
-        throw new Error(
-          `Unable to get balances successfully: ${e.shortMessage}. Please try to change RPC for ${this.network}`
-        );
-      }
-      throw e;
-    }
-  }
-
-  async approve(
-    tokenContract: Hex,
-    projectContract: Hex,
-    amount: bigint,
-    gweiRange?: NumberRange,
-    gasLimitRange?: NumberRange
-  ) {
-    const randomAmount = getRandomBigInt([30000000000000000000000n, maxUint256]);
-
-    const allowanceAmount = await this.publicClient.readContract({
-      address: getAddress(tokenContract),
-      abi: defaultTokenAbi,
-      functionName: 'allowance',
-      args: [this.walletAddress, getAddress(projectContract)],
     });
-
-    if (allowanceAmount === 0n || allowanceAmount < amount) {
-      this.logger.info('Starting an approve transaction...');
-      const feeOptions = await getGasOptions({
-        gweiRange,
-        gasLimitRange,
-        network: this.network as SupportedNetworks,
-        publicClient: this.publicClient,
-      });
-      const txHash = await this.walletClient.writeContract({
-        address: getAddress(tokenContract),
-        abi: defaultTokenAbi,
-        functionName: 'approve',
-        args: [getAddress(projectContract), randomAmount],
-        ...feeOptions,
-      });
-
-      const waitedTx = await this.waitTxReceipt(txHash);
-
-      if (waitedTx) {
-        this.logger.success(`Check approve transaction - ${this.explorerLink}/tx/${txHash}`);
-
-        await sleepByRange(
-          this.routeSettings.startSettings?.delay.betweenTransactions || settings.delay.betweenTransactions,
-          {},
-          this.logger
-        );
-      } else {
-        throw new Error('Approve failed');
-      }
-    } else {
-      const allowanceMsg = `${allowanceAmount}`.length >= 30 ? 'INFINITE' : allowanceAmount;
-      this.logger.info(`Contract was already approved for ${allowanceMsg}`);
-    }
   }
 
   async waitTxReceipt(txHash: Hex): Promise<TransactionReceipt | void> {
-    // const unableToWaitMsg = 'Unable to wait for txReceipt:';
-    const txHashWasntFoundMsg = 'Transaction hash was not found';
     let shouldCheckTx = false;
 
     try {
-      await sleepByRange(this.routeSettings.startSettings?.delay.beforeTxReceipt || settings.delay.beforeTxReceipt);
-
       const txReceipt = await this.publicClient.waitForTransactionReceipt({
         hash: txHash,
         ...WAIT_TX_CONFIG,
       });
 
       if (!txReceipt?.transactionHash) {
-        throw new Error(txHashWasntFoundMsg);
+        throw new Error(TX_HASH_NOT_FOUND);
       }
 
       if (txReceipt.status !== 'success') {
@@ -470,15 +183,11 @@ export class DefaultClient {
       } else {
         throw err;
       }
-
-      // this.logger.warning(`${unableToWaitMsg} ${errMessage}`);
     }
 
     if (!shouldCheckTx) return;
 
-    await sleepByRange(this.routeSettings.startSettings?.delay.beforeTxReceipt || settings.delay.beforeTxReceipt);
-
-    const maxAttempts = this.network === 'neon' ? 20 * 60 : 3 * 60;
+    const maxAttempts = 60;
     let waitAttempt = 0;
     let txReceipt;
     while (!txReceipt && waitAttempt < maxAttempts) {
@@ -500,7 +209,7 @@ export class DefaultClient {
     }
 
     if (!txReceipt?.transactionHash) {
-      throw new Error(txHashWasntFoundMsg);
+      throw new Error(TX_HASH_NOT_FOUND);
     }
 
     if (txReceipt.status !== 'success') {
@@ -510,88 +219,25 @@ export class DefaultClient {
     return;
   }
 
-  private transformPrivateKey(privateKey: string, index: number) {
-    const errLine = `Secret phrase for line ${index + 1} is incorrect`;
-
-    if (privateKey) {
-      try {
-        // * For manual create wallet from non-encrypted key
-        if (privateKey?.startsWith('0x') && privateKey?.length === 66) {
-          return privateKey as Hex;
-        }
-
-        const decryptedKey = decryptKey(privateKey);
-
-        return convertPrivateKey(decryptedKey);
-      } catch (err) {
-        const e = err as Error;
-        const errorMessage = e.message;
-
-        if (errorMessage.includes('Malformed UTF-8 data')) {
-          this.logger?.error(errLine);
-        }
-
-        throw err;
-      }
-    }
-
-    return '0x';
-  }
-
-  private transformMnemonic(mnemonic?: string, index?: number) {
-    if (mnemonic) {
-      const errLine = `Secret phrase for line ${(index || 0) + 1} is incorrect`;
-
-      try {
-        // * For manual create wallet from mnemonic
-        if (mnemonic?.trim()?.split(' ')?.length === 12) {
-          return mnemonic;
-        }
-
-        return decryptKey(mnemonic);
-      } catch (err) {
-        const e = err as Error;
-        const errorMessage = e.message;
-
-        if (errorMessage.includes('Malformed UTF-8 data')) {
-          this.logger?.error(errLine);
-        }
-
-        throw err;
-      }
-    }
-
-    return;
-  }
-
   private getPublicClient(): PublicClient {
     return createPublicClient({
       chain: this.chainData,
-      transport: this.getTransport(this.currentRpc),
+      transport: this.getTransport(this.rpc),
       batch: { multicall: true },
     });
   }
 
   private getWalletClient(): WalletClient {
     const account = (() => {
-      try {
-        return this.mnemonic ? mnemonicToAccount(this.mnemonic) : privateKeyToAccount(this.privateKey || '0x');
-      } catch (e) {
-        return undefined;
-      }
+      return this.mnemonic ? mnemonicToAccount(this.mnemonic) : privateKeyToAccount(this.privateKey || '0x');
     })();
 
     let params = {
       chain: this.chainData,
-      transport: this.getTransport(this.currentRpc),
+      transport: this.getTransport(this.rpc),
     };
     if (account) params = Object.assign(params, { account });
 
     return createWalletClient(params);
   }
 }
-
-export const getRpcUrl = (network: Networks, proxy?: string, updateProxyLink?: string) =>
-  `http://localhost:${PORT_TO_USE}/?rpc=${getRpc(network)}&proxyUrl=${proxy || ''}&updateProxyLink=${
-    updateProxyLink || ''
-  }&network=${network}`;
